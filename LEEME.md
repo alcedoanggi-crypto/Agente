@@ -11,6 +11,7 @@ Este agente atiende a tus clientes por WhatsApp las 24 horas: muestra los vehíc
 | `.env.example` | Plantilla para tus claves y datos del negocio. | Cópialo como `.env` y llénalo |
 | `agente.py` | El "cerebro": conecta con Gemini. | No |
 | `app.py` | Conecta WhatsApp con el agente. | No |
+| `conexion.py` | Página `/conectar` para conectar el número con el botón de Meta. | No |
 | `probar_chat.py` | Para probar el agente sin WhatsApp. | No |
 
 ---
@@ -73,6 +74,59 @@ WhatsApp necesita una dirección web para enviarle los mensajes. Las opciones m�
 5. En **Campos del webhook**, suscríbete a **messages**.
 
 ¡Listo! Escríbele al número desde otro WhatsApp y el agente responderá.
+
+---
+
+## Conectar el número de la empresa con un botón (sin copiar IDs ni tokens)
+
+En vez de copiar a mano el ID del número y el token, el dueño del negocio puede abrir
+`https://mi-agente.onrender.com/conectar`, pulsar **Conectar WhatsApp**, iniciar sesión con Facebook
+y elegir el número. El agente obtiene el token (que no vence a las 24 horas), registra el número,
+conecta el webhook y empieza a responder desde ese número.
+
+### Requisitos de Meta (se hacen una sola vez)
+
+1. **Verificación del negocio:** en developers.facebook.com > tu app > Casos de uso > WhatsApp,
+   completa el **Paso 3: Verificación del negocio** (pide documentos de la empresa, como el RIF).
+   Meta exige esto para usar el botón con números reales. Puede tardar unos días.
+2. **Facebook Login para empresas:** en tu app, agrega el producto **Inicio de sesión con Facebook para empresas**.
+   - En **Configuración**, en **Dominios permitidos para el SDK de JavaScript**, agrega `https://mi-agente.onrender.com`.
+   - Activa **Inicio de sesión con el SDK de JavaScript**.
+3. **Crear la configuración:** en **Inicio de sesión con Facebook para empresas > Configuraciones**, pulsa
+   **Crear configuración**, elige la variante **Registro insertado de WhatsApp (WhatsApp Embedded Signup)**,
+   marca los permisos `whatsapp_business_management` y `whatsapp_business_messaging`, y guarda.
+   Copia el **Identificador de configuración** → `META_CONFIG_ID`.
+4. Copia el **Identificador de la app** y la **Clave secreta de la app** (Configuración > Básica)
+   → `META_APP_ID` y `META_APP_SECRET`.
+5. El webhook (Paso 5) debe estar configurado en la app, con el campo **messages** suscrito.
+   El botón suscribe automáticamente la cuenta del número nuevo a ese webhook.
+
+### Variables nuevas en Render (Environment)
+
+| Variable | Qué poner |
+|---|---|
+| `META_APP_ID` | Identificador de la app |
+| `META_APP_SECRET` | Clave secreta de la app |
+| `META_CONFIG_ID` | Identificador de la configuración de Embedded Signup |
+| `ADMIN_PASSWORD` | Una clave que inventes para entrar a `/conectar` (usuario: `admin`) |
+| `RENDER_API_KEY` | Opcional. En Render: tu foto > **Account Settings > API Keys > Create API Key** |
+| `RENDER_SERVICE_ID` | Opcional. Lo que empieza por `srv-` en la dirección de tu servicio en Render |
+
+Con `RENDER_API_KEY` y `RENDER_SERVICE_ID`, el agente guarda el número conectado en Environment
+y no lo pierde cuando Render se reinicia. Sin ellas funciona igual, pero la página te muestra los
+valores para que los pegues a mano en Environment.
+
+### Cómo conectar
+
+1. Abre `https://mi-agente.onrender.com/conectar` y entra con usuario `admin` y tu `ADMIN_PASSWORD`.
+2. Si el número ya está en la app **WhatsApp Business** del teléfono y quieren seguir usándola,
+   marca la casilla **Seguir usando la app WhatsApp Business**. Si no, crea un **PIN de 6 números** y anótalo.
+3. Pulsa **Conectar WhatsApp** y sigue los pasos de Facebook: elige la empresa, el número y el nombre visible,
+   y escribe el código que llega por SMS o llamada.
+4. Al terminar aparece **¡Listo!** con el número conectado. Escríbele desde otro teléfono para probar.
+
+> El número **no puede tener WhatsApp normal** activo. Si lo tiene, pásalo antes a WhatsApp Business
+> (y marca la casilla) o elimina esa cuenta desde el teléfono.
 
 ---
 

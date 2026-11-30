@@ -18,12 +18,11 @@ from dotenv import load_dotenv
 from flask import Flask, abort, request
 
 import agente
+import conexion
 
 CARPETA = Path(__file__).resolve().parent
 load_dotenv(CARPETA / ".env")
 
-WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "").strip()
-WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
 WEBHOOK_VERIFY_TOKEN = os.getenv("WEBHOOK_VERIFY_TOKEN", "").strip()
 META_APP_SECRET = os.getenv("META_APP_SECRET", "").strip()
 GRAPH_API_VERSION = os.getenv("GRAPH_API_VERSION", "v23.0").strip()
@@ -33,14 +32,13 @@ TELEFONO_ASESOR = os.getenv("TELEFONO_ASESOR", "").strip()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("agente-ventas")
 
-if not WHATSAPP_TOKEN:
-    log.warning("Falta WHATSAPP_TOKEN en .env")
-if not WHATSAPP_PHONE_NUMBER_ID:
-    log.warning("Falta WHATSAPP_PHONE_NUMBER_ID en .env")
+if not conexion.token() or not conexion.phone_number_id():
+    log.warning("Aún no hay número de WhatsApp conectado: abre /conectar o llena WHATSAPP_TOKEN y WHATSAPP_PHONE_NUMBER_ID.")
 if not WEBHOOK_VERIFY_TOKEN:
     log.warning("Falta WEBHOOK_VERIFY_TOKEN en .env")
 
 app = Flask(__name__)
+app.register_blueprint(conexion.bp)
 
 # WhatsApp a veces reenvía el mismo mensaje; guardamos los últimos IDs para no responder dos veces.
 _mensajes_vistos: OrderedDict[str, None] = OrderedDict()
@@ -68,12 +66,15 @@ def ya_visto(id_mensaje: str) -> bool:
         return False
 
 
-def enviar_whatsapp(telefono: str, texto: str) -> None:
-    if not WHATSAPP_TOKEN or not WHATSAPP_PHONE_NUMBER_ID:
-        log.error("No se puede enviar mensaje: faltan WHATSAPP_TOKEN o WHATSAPP_PHONE_NUMBER_ID.")
+def enviar_whatsapp(telefono: str, texto: str, desde_id: str = "") -> None:
+    """Envía un texto. desde_id es el número que recibió el mensaje; si no se indica, el conectado."""
+    token = conexion.token()
+    numero_id = desde_id or conexion.phone_number_id()
+    if not token or not numero_id:
+        log.error("No se puede enviar mensaje: no hay número de WhatsApp conectado (abre /conectar).")
         return
 
-    url = f"https://graph.facebook.com/{GRAPH_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}/messages"
+    url = f"https://graph.facebook.com/{GRAPH_API_VERSION}/{numero_id}/messages"
     datos = {
         "messaging_product": "whatsapp",
         "to": telefono,
@@ -84,7 +85,7 @@ def enviar_whatsapp(telefono: str, texto: str) -> None:
         r = requests.post(
             url,
             json=datos,
-            headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
+            headers={"Authorization": f"Bearer {token}"},
             timeout=20,
         )
         if r.status_code >= 300:
@@ -105,7 +106,7 @@ def firma_valida(cuerpo: bytes, firma: str) -> bool:
     return hmac.compare_digest(esperada, firma or "")
 
 
-def atender(mensaje: dict, nombre: str) -> None:
+def atender(mensaje: dict, nombre: str, desde_id: str = "") -> None:
     telefono = mensaje["from"]
     tipo = mensaje.get("type")
 
@@ -131,7 +132,7 @@ def atender(mensaje: dict, nombre: str) -> None:
             "El agente tuvo un error técnico al responder.",
         )
 
-    enviar_whatsapp(telefono, respuesta)
+    enviar_whatsapp(telefono, respuesta, desde_id)
 
     if resumen_asesor and TELEFONO_ASESOR:
         aviso = (
@@ -141,7 +142,7 @@ def atender(mensaje: dict, nombre: str) -> None:
             f"Qué quiere: {resumen_asesor}\n"
             f"Escríbale aquí: https://wa.me/{telefono}"
         )
-        enviar_whatsapp(TELEFONO_ASESOR, aviso)
+        enviar_whatsapp(TELEFONO_ASESOR, aviso, desde_id)
         log.info("Cliente %s pasado al asesor: %s", telefono, resumen_asesor)
 
 
@@ -167,6 +168,7 @@ def recibir_mensaje():
     for entrada in datos.get("entry", []):
         for cambio in entrada.get("changes", []):
             valor = cambio.get("value", {})
+            desde_id = (valor.get("metadata") or {}).get("phone_number_id", "")
             contactos = {
                 c.get("wa_id"): c.get("profile", {}).get("name", "")
                 for c in valor.get("contacts", [])
@@ -179,7 +181,7 @@ def recibir_mensaje():
                 if ya_visto(mensaje.get("id", "")):
                     continue
                 nombre = contactos.get(mensaje.get("from"), "")
-                threading.Thread(target=atender, args=(mensaje, nombre), daemon=True).start()
+                threading.Thread(target=atender, args=(mensaje, nombre, desde_id), daemon=True).start()
 
     return "ok", 200
 
@@ -194,20 +196,22 @@ def diagnostico():
     def item(ok, texto):
         r.append(("✅ " if ok else "❌ ") + texto)
 
-    item(bool(WHATSAPP_TOKEN), "WHATSAPP_TOKEN cargado")
-    id_ok = WHATSAPP_PHONE_NUMBER_ID.isdigit()
+    token = conexion.token()
+    numero_id = conexion.phone_number_id()
+    item(bool(token), "WHATSAPP_TOKEN cargado")
+    id_ok = numero_id.isdigit()
     item(id_ok, "WHATSAPP_PHONE_NUMBER_ID es un número" + ("" if id_ok else
-         f" (ahora dice '{WHATSAPP_PHONE_NUMBER_ID}': copia el 'Identificador del número de teléfono' de Meta)"))
+         f" (ahora dice '{numero_id}': copia el 'Identificador del número de teléfono' de Meta o usa /conectar)"))
     tel_ok = TELEFONO_ASESOR.isdigit() and TELEFONO_ASESOR != "584121234567"
     item(tel_ok, "TELEFONO_ASESOR configurado" + ("" if tel_ok else " (sigue el número de ejemplo o está vacío)"))
     item(True, "META_APP_SECRET " + ("configurado: debe ser la 'Clave secreta de la app' exacta" if META_APP_SECRET else "vacío (válido)"))
 
-    if WHATSAPP_TOKEN and id_ok:
+    if token and id_ok:
         try:
             g = requests.get(
-                f"https://graph.facebook.com/{GRAPH_API_VERSION}/{WHATSAPP_PHONE_NUMBER_ID}",
+                f"https://graph.facebook.com/{GRAPH_API_VERSION}/{numero_id}",
                 params={"fields": "display_phone_number,verified_name"},
-                headers={"Authorization": f"Bearer {WHATSAPP_TOKEN}"},
+                headers={"Authorization": f"Bearer {token}"},
                 timeout=15,
             )
             if g.ok:
@@ -216,7 +220,7 @@ def diagnostico():
             else:
                 msg = g.json().get("error", {}).get("message", g.text)
                 item(False, f"Meta rechazó el token o el ID: {msg}")
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             item(False, f"No se pudo conectar con Meta: {e}")
 
     try:
